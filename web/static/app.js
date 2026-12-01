@@ -342,6 +342,47 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "ArrowLeft") decidir(false);
 });
 
+// ------------------------------------------------------------------- SENSOR RFID
+// Cada 2 s se piden al servidor las etiquetas nuevas que leyó el lector (no están en el armario).
+// El servidor las entrega una sola vez, así que se acumulan aquí hasta que se añade la foto o se descartan.
+const etiquetasNuevas = new Set();
+
+function pintarEtiquetasNuevas() {
+  const caja = $("#pendientes-sensor");
+  caja.replaceChildren();
+  caja.hidden = etiquetasNuevas.size === 0;
+  for (const tag of etiquetasNuevas) {
+    caja.append(el("div", { class: "fila-pend" },
+      el("span", {}, "Etiqueta nueva: ", el("strong", { text: tag }), ", añade la foto"),
+      el("div", { class: "botones" },
+        el("button", { type: "button", class: "primario", text: "Añadir foto", onclick: () => {
+          $("#tag_id").value = tag;
+          const detalles = $("#tag_id").closest("details");
+          if (detalles) detalles.open = true;
+          $("#foto").click();                       // abre el selector de foto
+        } }),
+        el("button", { type: "button", text: "Descartar", onclick: () => {
+          etiquetasNuevas.delete(tag);
+          pintarEtiquetasNuevas();
+        } }))));
+  }
+}
+
+// Al enviar el formulario con esa etiqueta, el aviso desaparece (fase de captura: antes de que el formulario se limpie).
+$("#form-subir").addEventListener("submit", () => {
+  etiquetasNuevas.delete($("#tag_id").value.trim());
+  pintarEtiquetasNuevas();
+}, true);
+
+async function vigilarSensor() {
+  try {
+    const d = await api("/api/sensor/nuevas");
+    for (const tag of d.nuevas) etiquetasNuevas.add(tag);
+    if (d.nuevas.length) pintarEtiquetasNuevas();
+  } catch { /* el servidor puede estar reiniciando: se reintenta en el siguiente ciclo */ }
+  setTimeout(vigilarSensor, 2000);
+}
+
 // -------------------------------------------------------------------- inicio
 (async function init() {
   $("#fecha").value = hoyISO();

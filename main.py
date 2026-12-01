@@ -12,6 +12,7 @@ from database.db import ArmarioDB
 from services.feed_service import FeedService
 from workers.gemini_hilo import ProcesadorPrendas
 from workers.meteo_hilo import PlanificadorOutfits
+from workers.sensor_hilo import SensorPrendas
 
 
 def main() -> None:
@@ -23,6 +24,8 @@ def main() -> None:
     procesador = ProcesadorPrendas()            # Gemini + FashionCLIP (proceso aparte)
     planificador = PlanificadorOutfits(db.kv_get("ciudad", config.CIUDAD_POR_DEFECTO))
     procesador.iniciar()
+    sensor = SensorPrendas()
+    sensor.iniciar()
     planificador.iniciar()
     planificador.asegurar_diario(db)            # outfit de hoy si todavía no existe
 

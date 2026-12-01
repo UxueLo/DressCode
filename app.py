@@ -31,7 +31,7 @@ def _error(msg: str, code: int = 400):
     return jsonify({"error": msg}), code
 
 
-def crear_app(db, procesador, planificador, feed) -> Flask:
+def crear_app(db, procesador, planificador, feed, sensor=None) -> Flask:
     app = Flask(__name__, template_folder="web/templates", static_folder="web/static")
     app.config["MAX_CONTENT_LENGTH"] = 15 * 1024 * 1024
     config.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -40,6 +40,16 @@ def crear_app(db, procesador, planificador, feed) -> Flask:
     @app.errorhandler(413)
     def demasiado_grande(_e):
         return _error("La foto pesa demasiado (máx. 15 MB). Prueba con una más pequeña.", 413)
+
+    # ------------------------------------------------------------------ sensor
+    @app.get("/api/sensor/nuevas")
+    def sensor_nuevas():
+        nuevas = []
+        while sensor and not sensor.cola_eventos.empty():
+            _, tag_id = sensor.cola_eventos.get_nowait()
+            if tag_id not in nuevas:
+                nuevas.append(tag_id)
+        return jsonify({"nuevas": nuevas})
 
     # ------------------------------------------------------------------ páginas
     @app.get("/")

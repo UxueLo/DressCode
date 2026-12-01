@@ -1,59 +1,72 @@
-"""Hilo del sensor RFID: alterna in_use si la prenda existe; si no, pide la foto y la manda a Gemini."""
+"""Hilo del sensor RFID (MFRC522 por I2C). Siempre en marcha.
+
+- Cada id leído se guarda como "último id recibido" (se consulta con `SensorPrendas.ultimo_id()`).
+- Si lleva más de ESPERA sin verse, se mira en la BD y, si está, se alterna su estado (`in_use`).
+- Si NO está en la BD, se avisa por `cola_eventos` con ("DESCONOCIDA", tag_id) para que la app pida la foto.
+"""
 from __future__ import annotations
 
 import logging
-from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import datetime, timedelta
+from queue import Queue
 from threading import Event, Thread
-from typing import Callable, Optional
+from typing import Optional
 
 from database.db import ArmarioDB
-from workers.gemini_hilo import ProcesadorPrendas
 
 log = logging.getLogger(__name__)
 
+ESPERA = timedelta(seconds=5)       # mínimo entre dos cambios de estado (o avisos) de la misma etiqueta
+
 
 # -----------------------------------------------------------------------------
-# 1. FUNCION TRABAJADORA
+# 1. FUNCIONES TRABAJADORAS
 # -----------------------------------------------------------------------------
 
-def trabajador(procesador: ProcesadorPrendas, pedir_foto: Callable[[str], Optional[str]],
-               terminar: Event, lector=None) -> None:
-    if lector is None: # import diferido para que el projecto funcione fuera de la Raspberry
+def leer_id(lector) -> Optional[str]:
+    """UID de la tarjeta que hay en el lector ('AABBCCDD') o None si no hay ninguna."""
+    estado, *_ = lector.scan()
+    if estado != lector.MIFARE_OK:
+        return None
+    estado, uid, *_ = lector.identify()
+    if estado != lector.MIFARE_OK:
+        return None
+    return "".join(f"{byte:02X}" for byte in uid[:4])
+
+
+def olvidar_antiguos(vistos: dict[str, datetime], ahora: datetime) -> None:
+    """Quita del diccionario las etiquetas vistas hace más de ESPERA."""
+    for tag_id in [t for t, hora in vistos.items() if ahora - hora > ESPERA]:
+        del vistos[tag_id]
+
+
+def cambiar_estado(db: ArmarioDB, tag_id: str) -> bool:
+    """Si el id está en la BD, cambia su estado y devuelve True. Si no está, devuelve False."""
+    nuevo = db.alternar_estado_uso(tag_id)          # None si la prenda no existe
+    if nuevo is not None:
+        log.info("Prenda %s -> in_use=%s", tag_id, nuevo)
+    return nuevo is not None
+
+
+def trabajador(terminar: Event, ultimo: dict, cola_eventos: Queue, lector=None) -> None:
+    if lector is None:                              # import diferido: el proyecto arranca también fuera de la Raspberry
         from mfrc522_i2c import MFRC522
         lector = MFRC522(1, 0x28)
     db = ArmarioDB()
-    pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="foto")  # pedir_foto espera al usuario: no en este hilo
-    pendientes: set[str] = set() # etiquetas cuya foto ya se ha pedido
-    ultimo = None
-
-    def foto_lista(tag_id: str, futuro: Future) -> None: #se ejecuta al terminar pedir_foto
-        pendientes.discard(tag_id)
-        try:
-            ruta = futuro.result()
-        except Exception as e:
-            log.error("No se pudo obtener la foto de %s: %s", tag_id, e)
-            return
-        if ruta:
-            procesador.enviar(tag_id, ruta)
+    vistos: dict[str, datetime] = {}                # tag_id -> hora (h:m:s.ms) de la última vez que se vio
 
     while not terminar.wait(0.1):
-        estado, *_ = lector.scan()
-        if estado != lector.MIFARE_OK:
-            ultimo = None # si no hay tarjeta la siguiente cuenta como lectura nueva
+        tag_id = leer_id(lector)
+        if tag_id is None:
             continue
-        estado, uid, *_ = lector.identify()
-        tag_id = "".join(f"{b:02X}" for b in uid[:4])
-        if estado != lector.MIFARE_OK or tag_id == ultimo:
-            continue  # lectura fallida o la misma tarjeta sigue pegada al lector
-        ultimo = tag_id
 
-        if db.alternar_estado_uso(tag_id) is not None: #si la prenda existe se cambia su estado
-            log.info("Prenda %s alternada", tag_id)
-        elif tag_id not in pendientes: #si la prenda no existe y no se ha pedido su foto
-            pendientes.add(tag_id)
-            pool.submit(pedir_foto, tag_id).add_done_callback(lambda f, t=tag_id: foto_lista(t, f))
-
-    pool.shutdown(wait=False, cancel_futures=True)  # no espera a una foto que nunca llega
+        ahora = datetime.now()
+        ultimo["id"] = tag_id                       # último id recibido (esté o no en la BD)
+        olvidar_antiguos(vistos, ahora)             # primero se limpia el diccionario...
+        if tag_id not in vistos:                    # ...y solo se actúa con quien no está en él
+            if not cambiar_estado(db, tag_id):
+                cola_eventos.put(("DESCONOCIDA", tag_id))   # la app debe pedir la foto
+        vistos[tag_id] = ahora                      # se renueva: cuenta desde la última vez que se pasó
 
 
 # -----------------------------------------------------------------------------
@@ -61,16 +74,20 @@ def trabajador(procesador: ProcesadorPrendas, pedir_foto: Callable[[str], Option
 # -----------------------------------------------------------------------------
 
 class SensorPrendas:
-    def __init__(self, procesador: ProcesadorPrendas, pedir_foto: Callable[[str], Optional[str]]) -> None:
+    def __init__(self) -> None:
+        self.cola_eventos: Queue = Queue()          # ("DESCONOCIDA", tag_id): etiquetas que no están en la BD
         self._terminar = Event()
-        self._hilo = Thread(target=trabajador, args=(procesador, pedir_foto, self._terminar),
+        self._ultimo: dict = {"id": None}
+        self._hilo = Thread(target=trabajador, args=(self._terminar, self._ultimo, self.cola_eventos),
                             name="sensor-rfid", daemon=True)
 
     def iniciar(self) -> None:
         self._hilo.start()
 
+    def ultimo_id(self) -> Optional[str]:
+        """Último id leído por el sensor (None si aún no se ha leído ninguno)."""
+        return self._ultimo["id"]
+
     def cerrar(self) -> None:
         self._terminar.set()
         self._hilo.join(timeout=5)
-
-#TODO hacer que el main utilize este hilo
