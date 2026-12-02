@@ -42,6 +42,7 @@ def olvidar_antiguos(vistos: dict[str, datetime], ahora: datetime) -> None:
 
 def cambiar_estado(db: ArmarioDB, tag_id: str) -> bool:
     """Si el id está en la BD, cambia su estado y devuelve True. Si no está, devuelve False."""
+    print(f"Detectada prenda con id: {tag_id}")
     nuevo = db.alternar_estado_uso(tag_id)          # None si la prenda no existe
     if nuevo is not None:
         log.info("Prenda %s -> in_use=%s", tag_id, nuevo)
@@ -65,6 +66,7 @@ def trabajador(terminar: Event, ultimo: dict, cola_eventos: Queue, lector=None) 
         olvidar_antiguos(vistos, ahora)             # primero se limpia el diccionario...
         if tag_id not in vistos:                    # ...y solo se actúa con quien no está en él
             if not cambiar_estado(db, tag_id):
+                print(f"El id: {tag_id} es nuevo, pidiendo imagen")
                 cola_eventos.put(("DESCONOCIDA", tag_id))   # la app debe pedir la foto
         vistos[tag_id] = ahora                      # se renueva: cuenta desde la última vez que se pasó
 
