@@ -23,6 +23,9 @@ from services.meteo_service import WeatherError
 from services.outfit_service import registrar_feedback_outfit
 from workers.meteo_hilo import CLAVE_DIARIO
 
+import threading
+from queue import Empty
+
 log = logging.getLogger(__name__)
 TAG_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 
@@ -41,15 +44,29 @@ def crear_app(db, procesador, planificador, feed, sensor=None) -> Flask:
     def demasiado_grande(_e):
         return _error("La foto pesa demasiado (máx. 15 MB). Prueba con una más pequeña.", 413)
 
-    # ------------------------------------------------------------------ sensor
+    # ------------------------------------------------------------------- sensor RFID
+    pendientes_sensor: list[str] = []          # etiquetas nuevas esperando su foto (se mantienen hasta registrarse o descartarse)
+    lock_sensor = threading.Lock()
+
     @app.get("/api/sensor/nuevas")
     def sensor_nuevas():
-        nuevas = []
-        while sensor and not sensor.cola_eventos.empty():
-            _, tag_id = sensor.cola_eventos.get_nowait()
-            if tag_id not in nuevas:
-                nuevas.append(tag_id)
-        return jsonify({"nuevas": nuevas})
+        with lock_sensor:
+            while sensor:                                   # pasa los avisos de la cola a la lista de pendientes
+                try:
+                    _, tag_id = sensor.cola_eventos.get_nowait()
+                except Empty:
+                    break
+                if tag_id not in pendientes_sensor:
+                    pendientes_sensor.append(tag_id)
+            pendientes_sensor[:] = [t for t in pendientes_sensor if db.obtener_prenda(t) is None]   # ya registradas: fuera
+            return jsonify({"nuevas": list(pendientes_sensor)})
+
+    @app.post("/api/sensor/nuevas/<tag_id>/descartar")
+    def sensor_descartar(tag_id):
+        with lock_sensor:
+            if tag_id in pendientes_sensor:
+                pendientes_sensor.remove(tag_id)
+        return jsonify({"ok": True})
 
     # ------------------------------------------------------------------ páginas
     @app.get("/")

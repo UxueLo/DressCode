@@ -343,9 +343,11 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ------------------------------------------------------------------- SENSOR RFID
-// Cada 2 s se preguntan al servidor las etiquetas nuevas que leyó el lector (no están en el armario).
-// El aviso se crea desde aquí (no hace falta nada en index.html) y se queda hasta que se añade la foto o se descarta.
-const etiquetasNuevas = new Set();
+// Cada 2 s se pregunta al servidor qué etiquetas ha leído el lector que aún no están en el armario.
+// El servidor las mantiene hasta que se registran o se descartan, así que un aviso nunca se pierde.
+// El recuadro se crea desde aquí (no hace falta nada en index.html).
+const ocultasSensor = new Set();                    // etiquetas cuya foto se acaba de enviar (Gemini aún no ha terminado)
+let ultimaListaSensor = null;
 
 // Lleva a la pantalla de añadir foto con el id de la etiqueta ya puesto.
 function irAAnadirFoto(tag) {
@@ -356,7 +358,12 @@ function irAAnadirFoto(tag) {
   $("#form-subir").scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
-function pintarAvisoSensor() {
+function pintarAvisoSensor(tags) {
+  tags = tags.filter((t) => !ocultasSensor.has(t));
+  const clave = tags.join(",");
+  if (clave === ultimaListaSensor) return;          // sin cambios: no se repinta (así no se pierden los clics)
+  ultimaListaSensor = clave;
+
   let aviso = document.getElementById("aviso-sensor");
   if (!aviso) {
     aviso = el("div", { id: "aviso-sensor", role: "alert" });
@@ -366,44 +373,32 @@ function pintarAvisoSensor() {
     document.body.append(aviso);
   }
   aviso.replaceChildren();
-  aviso.style.display = etiquetasNuevas.size ? "grid" : "none";
-  for (const tag of etiquetasNuevas) {
+  aviso.style.display = tags.length ? "grid" : "none";
+  for (const tag of tags) {
     aviso.append(el("div", { style: "display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between" },
       el("span", {}, "Nueva tarjeta detectada: ", el("strong", { text: tag })),
       el("span", { style: "display:flex;gap:8px" },
         el("button", { type: "button", class: "primario", text: "Añadir foto", onclick: () => irAAnadirFoto(tag) }),
-        el("button", { type: "button", text: "Descartar", onclick: () => {
-          etiquetasNuevas.delete(tag);
-          pintarAvisoSensor();
+        el("button", { type: "button", text: "Descartar", onclick: async () => {
+          ocultasSensor.add(tag);
+          pintarAvisoSensor(tags);
+          try { await api(`/api/sensor/nuevas/${encodeURIComponent(tag)}/descartar`, { method: "POST" }); }
+          catch (e) { console.error("Sensor:", e); }
         } }))));
   }
 }
 
-// Al enviar el formulario con esa etiqueta, el aviso desaparece (fase de captura: antes de que se limpie el formulario).
+// Al enviar el formulario con esa etiqueta, el aviso desaparece.
 $("#form-subir").addEventListener("submit", () => {
-  etiquetasNuevas.delete($("#tag_id").value.trim());
-  pintarAvisoSensor();
+  const tag = $("#tag_id").value.trim();
+  if (tag) { ocultasSensor.add(tag); ultimaListaSensor = null; }
 }, true);
 
 async function vigilarSensor() {
   try {
     const d = await api("/api/sensor/nuevas");
-    d.nuevas.forEach((tag) => etiquetasNuevas.add(tag));
-    if (d.nuevas.length) pintarAvisoSensor();
-  } catch (e) { console.error("Sensor:", e); }       // se ve en F12; se reintenta en el siguiente ciclo
-  setTimeout(vigilarSensor, 2000);
-}
-
-
-async function vigilarSensor() {
-  try {
-    const d = await api("/api/sensor/nuevas");
-    for (const tag of d.nuevas) etiquetasNuevas.add(tag);
-      if (d.nuevas.length) {
-        pintarEtiquetasNuevas();
-        irAAnadirFoto(d.nuevas[d.nuevas.length - 1]);   // si llegan varias a la vez, se prepara la última
-    }
-  } catch { /* el servidor puede estar reiniciando: se reintenta en el siguiente ciclo */ }
+    pintarAvisoSensor(d.nuevas);
+  } catch (e) { console.error("Sensor:", e); }      // se ve en F12; se reintenta en el siguiente ciclo
   setTimeout(vigilarSensor, 2000);
 }
 
