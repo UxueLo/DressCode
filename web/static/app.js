@@ -374,11 +374,24 @@ $("#form-subir").addEventListener("submit", () => {
   pintarEtiquetasNuevas();
 }, true);
 
+// Lleva al usuario a la pantalla de añadir foto con el id de la etiqueta ya puesto.
+function irAAnadirFoto(tag) {
+  mostrarTab("armario");
+  $("#tag_id").value = tag;
+  const detalles = $("#tag_id").closest("details");
+  if (detalles) detalles.open = true;               // el campo del código está dentro de un desplegable
+  $("#form-subir").scrollIntoView({ behavior: "smooth", block: "center" });
+  toast(`Etiqueta nueva detectada: ${tag}. Añade la foto de la prenda`);
+}
+
 async function vigilarSensor() {
   try {
     const d = await api("/api/sensor/nuevas");
     for (const tag of d.nuevas) etiquetasNuevas.add(tag);
-    if (d.nuevas.length) pintarEtiquetasNuevas();
+      if (d.nuevas.length) {
+        pintarEtiquetasNuevas();
+        irAAnadirFoto(d.nuevas[d.nuevas.length - 1]);   // si llegan varias a la vez, se prepara la última
+    }
   } catch { /* el servidor puede estar reiniciando: se reintenta en el siguiente ciclo */ }
   setTimeout(vigilarSensor, 2000);
 }
