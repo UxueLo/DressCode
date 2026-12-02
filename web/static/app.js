@@ -343,46 +343,57 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ------------------------------------------------------------------- SENSOR RFID
-// Cada 2 s se piden al servidor las etiquetas nuevas que leyó el lector (no están en el armario).
-// El servidor las entrega una sola vez, así que se acumulan aquí hasta que se añade la foto o se descartan.
+// Cada 2 s se preguntan al servidor las etiquetas nuevas que leyó el lector (no están en el armario).
+// El aviso se crea desde aquí (no hace falta nada en index.html) y se queda hasta que se añade la foto o se descarta.
 const etiquetasNuevas = new Set();
 
-function pintarEtiquetasNuevas() {
-  const caja = $("#pendientes-sensor");
-  caja.replaceChildren();
-  caja.hidden = etiquetasNuevas.size === 0;
-  for (const tag of etiquetasNuevas) {
-    caja.append(el("div", { class: "fila-pend" },
-      el("span", {}, "Etiqueta nueva: ", el("strong", { text: tag }), ", añade la foto"),
-      el("div", { class: "botones" },
-        el("button", { type: "button", class: "primario", text: "Añadir foto", onclick: () => {
-          $("#tag_id").value = tag;
-          const detalles = $("#tag_id").closest("details");
-          if (detalles) detalles.open = true;
-          $("#foto").click();                       // abre el selector de foto
-        } }),
-        el("button", { type: "button", text: "Descartar", onclick: () => {
-          etiquetasNuevas.delete(tag);
-          pintarEtiquetasNuevas();
-        } }))));
-  }
-}
-
-// Al enviar el formulario con esa etiqueta, el aviso desaparece (fase de captura: antes de que el formulario se limpie).
-$("#form-subir").addEventListener("submit", () => {
-  etiquetasNuevas.delete($("#tag_id").value.trim());
-  pintarEtiquetasNuevas();
-}, true);
-
-// Lleva al usuario a la pantalla de añadir foto con el id de la etiqueta ya puesto.
+// Lleva a la pantalla de añadir foto con el id de la etiqueta ya puesto.
 function irAAnadirFoto(tag) {
   mostrarTab("armario");
   $("#tag_id").value = tag;
   const detalles = $("#tag_id").closest("details");
   if (detalles) detalles.open = true;               // el campo del código está dentro de un desplegable
   $("#form-subir").scrollIntoView({ behavior: "smooth", block: "center" });
-  toast(`Etiqueta nueva detectada: ${tag}. Añade la foto de la prenda`);
 }
+
+function pintarAvisoSensor() {
+  let aviso = document.getElementById("aviso-sensor");
+  if (!aviso) {
+    aviso = el("div", { id: "aviso-sensor", role: "alert" });
+    aviso.style.cssText = "position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:1000;" +
+      "background:#fff4dc;color:#7a4f00;border:2px solid #d99a2b;border-radius:12px;padding:12px 16px;" +
+      "box-shadow:0 6px 24px rgba(0,0,0,.25);gap:8px;max-width:92vw";
+    document.body.append(aviso);
+  }
+  aviso.replaceChildren();
+  aviso.style.display = etiquetasNuevas.size ? "grid" : "none";
+  for (const tag of etiquetasNuevas) {
+    aviso.append(el("div", { style: "display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between" },
+      el("span", {}, "Nueva tarjeta detectada: ", el("strong", { text: tag })),
+      el("span", { style: "display:flex;gap:8px" },
+        el("button", { type: "button", class: "primario", text: "Añadir foto", onclick: () => irAAnadirFoto(tag) }),
+        el("button", { type: "button", text: "Descartar", onclick: () => {
+          etiquetasNuevas.delete(tag);
+          pintarAvisoSensor();
+        } }))));
+  }
+}
+
+// Al enviar el formulario con esa etiqueta, el aviso desaparece (fase de captura: antes de que se limpie el formulario).
+$("#form-subir").addEventListener("submit", () => {
+  etiquetasNuevas.delete($("#tag_id").value.trim());
+  pintarAvisoSensor();
+}, true);
+
+async function vigilarSensor() {
+  try {
+    const d = await api("/api/sensor/nuevas");
+    d.nuevas.forEach((tag) => etiquetasNuevas.add(tag));
+    if (d.nuevas.length) pintarAvisoSensor();
+  } catch (e) { console.error("Sensor:", e); }       // se ve en F12; se reintenta en el siguiente ciclo
+  setTimeout(vigilarSensor, 2000);
+}
+
 
 async function vigilarSensor() {
   try {
@@ -405,4 +416,5 @@ async function vigilarSensor() {
     await cargarDiario();
     await cargarHistorial();
   } catch (e) { toast(e.message, true); }
+  vigilarSensor();
 })();

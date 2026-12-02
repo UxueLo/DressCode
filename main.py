@@ -29,7 +29,7 @@ def main() -> None:
     planificador.iniciar()
     planificador.asegurar_diario(db)            # outfit de hoy si todavía no existe
 
-    app = crear_app(db, procesador, planificador, FeedService(db))
+    app = crear_app(db, procesador, planificador, FeedService(db), sensor)
     try:
         # use_reloader=False: el reloader de Flask duplicaría procesos e hilos
         app.run(host=config.WEB_HOST, port=config.WEB_PORT, debug=False, use_reloader=False, threaded=True)
@@ -38,6 +38,7 @@ def main() -> None:
     finally:
         planificador.cerrar()
         procesador.cerrar()
+        sensor.cerrar()
 
 
 if __name__ == "__main__":
